@@ -332,11 +332,34 @@ describe('readdirp', () => {
     it('preserves file order across small batches', async () => {
       await beforeEach();
       try {
-        await touch(['b.txt', 'd.txt', 'a.txt', 'c.txt', 'e.txt']);
-        const order = await readdir(currPath);
+        // Nested dirs, with listings longer than one batch, so a reversal
+        // applied twice, skipped, or placed wrong in a subdir is caught.
+        await touch(
+          ['b.txt', 'd.txt', 'a.txt', 'c.txt', 'e.txt'],
+          ['y', 'x', 'z', sysPath.join('x', 'q'), sysPath.join('x', 'p')]
+        );
+        for (const dir of ['x', 'y', sysPath.join('x', 'p')]) {
+          for (const f of ['3.txt', '1.txt', '2.txt']) {
+            await writeFile(sysPath.join(currPath, dir, f), '');
+          }
+        }
+        // Reference walk: each listing in readdir order, dirs taken LIFO.
+        const order = [];
+        const stack = [''];
+        while (stack.length) {
+          const rel = stack.pop();
+          for (const d of await readdir(sysPath.join(currPath, rel), { withFileTypes: true })) {
+            const p = sysPath.join(rel, d.name);
+            order.push(p);
+            if (d.isDirectory()) stack.push(p);
+          }
+        }
         for (const alwaysStat of [false, true]) {
-          const entries = await readdirpPromise(currPath, { highWaterMark: 2, alwaysStat });
-          entries.map((entry) => entry.basename).should.eql(order);
+          for (const highWaterMark of [1, 2, 3, 16]) {
+            const opts = { type: 'all', highWaterMark, alwaysStat };
+            const entries = await readdirpPromise(currPath, opts);
+            entries.map((entry) => entry.path).should.eql(order);
+          }
         }
       } finally {
         await afterEach();
