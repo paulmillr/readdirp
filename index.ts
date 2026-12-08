@@ -209,7 +209,10 @@ export class ReaddirpStream extends Readable {
 
         if (fil && fil.length > 0) {
           const { path, depth } = par;
-          const slice = fil.splice(0, batch).map((dirent) => this._formatEntry(dirent, path));
+          const slice = [];
+          while (slice.length < batch && fil.length > 0) {
+            slice.push(this._formatEntry(fil.pop()!, path));
+          }
           // In dirent mode _formatEntry is synchronous: skip Promise.all and
           // its per-entry microtask overhead.
           const awaited = this._isDirent
@@ -259,6 +262,9 @@ export class ReaddirpStream extends Readable {
           }
           this.parent = await dir;
           if (this.destroyed) return;
+          // Preserve listing order while consuming batches from the end.
+          // Repeatedly removing from the front shifts every remaining entry.
+          this.parent.files?.reverse();
         }
       }
     } catch (error) {
