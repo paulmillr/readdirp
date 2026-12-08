@@ -1,11 +1,11 @@
 name: Publish release
 on:
   release:
-    types: [created]
+    types: [published]
 jobs:
   release-js:
-    name: jsbt v0.6.5
-    uses: paulmillr/jsbt/.github/workflows/release.yml@5320e209ca8cc9b1b0b569675e164bdd2a139d71
+    name: jsbt v0.7.3
+    uses: paulmillr/jsbt/.github/workflows/release.yml@ea98cf3c7650b3bddefaffd51576587d4f66aef4
     permissions:
       contents: read
       id-token: write
