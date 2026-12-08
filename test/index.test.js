@@ -329,6 +329,20 @@ describe('readdirp', () => {
       stream.destroy();
     });
 
+    it('preserves file order across small batches', async () => {
+      await beforeEach();
+      try {
+        await touch(['b.txt', 'd.txt', 'a.txt', 'c.txt', 'e.txt']);
+        const order = await readdir(currPath);
+        for (const alwaysStat of [false, true]) {
+          const entries = await readdirpPromise(currPath, { highWaterMark: 2, alwaysStat });
+          entries.map((entry) => entry.basename).should.eql(order);
+        }
+      } finally {
+        await afterEach();
+      }
+    });
+
     it('does not mutate the passed options object', async () => {
       await beforeEach();
       await touch(['a.txt']);
