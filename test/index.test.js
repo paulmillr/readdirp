@@ -262,6 +262,22 @@ describe('readdirp', () => {
       await beforeEach();
       await touch(['a.js', 'b.txt', 'c.js', 'd.js', 'e.rb']);
     }
+    it('matches trimmed file and directory names from arrays', async () => {
+      await beforeEach();
+      try {
+        await touch([], ['keep', 'skip']);
+        await touch(['keep/a.js', 'keep/b.txt', 'skip/a.js']);
+        const res = await read({
+          fileFilter: [' a.js', 'a.js ', 'other.js'],
+          directoryFilter: [' keep '],
+        });
+        res.should.have.lengthOf(1);
+        res[0].should.containSubset(formatEntry('keep/a.js', currPath));
+        (await read({ fileFilter: [] })).should.have.lengthOf(0);
+      } finally {
+        await afterEach();
+      }
+    });
     it('leading and trailing spaces', async () => {
       await cleanupFilter();
       const expect = ['a.js', 'c.js', 'd.js', 'e.rb'];

@@ -107,8 +107,8 @@ const normalizeFilter = (filter?: Predicate) => {
     return (entry: EntryInfo) => entry.basename === fl;
   }
   if (Array.isArray(filter)) {
-    const trItems = filter.map((item) => item.trim());
-    return (entry: EntryInfo) => trItems.some((f) => entry.basename === f);
+    const names = new Set(filter.map((item) => item.trim()));
+    return (entry: EntryInfo) => names.has(entry.basename);
   }
   return emptyFn;
 };
