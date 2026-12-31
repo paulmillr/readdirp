@@ -345,6 +345,50 @@ describe('readdirp', () => {
       stream.destroy();
     });
 
+    for (const alwaysStat of [false, true]) {
+      for (const mode of ['data events', 'async iteration']) {
+        it(`reads with highWaterMark 0 using ${mode} (alwaysStat=${alwaysStat})`, async () => {
+          await beforeEach();
+          try {
+            const collect = async (fileFilter) => {
+              const stream = readdirp(currPath, { highWaterMark: 0, alwaysStat, fileFilter });
+              stream.readableHighWaterMark.should.equal(0);
+              const timer = setTimeout(
+                () => stream.destroy(new Error('Traversal timed out')),
+                2000
+              );
+              const entries = [];
+              try {
+                if (mode === 'async iteration') {
+                  for await (const entry of stream) entries.push(entry.path);
+                } else {
+                  await new Promise((resolve, reject) => {
+                    stream.on('data', (entry) => entries.push(entry.path));
+                    stream.once('end', resolve);
+                    stream.once('error', reject);
+                  });
+                }
+                return entries.sort();
+              } finally {
+                clearTimeout(timer);
+                stream.destroy();
+              }
+            };
+            (await collect()).should.eql([]);
+            await touch(['a.txt', 'ignored.bin'], ['nested', 'empty']);
+            await writeFile(sysPath.join(currPath, 'nested', 'b.txt'), '');
+            (await collect((entry) => entry.basename.endsWith('.txt'))).should.eql([
+              'a.txt',
+              sysPath.join('nested', 'b.txt'),
+            ]);
+            (await collect(() => false)).should.eql([]);
+          } finally {
+            await afterEach();
+          }
+        });
+      }
+    }
+
     it('preserves file order across small batches', async () => {
       await beforeEach();
       try {

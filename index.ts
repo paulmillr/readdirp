@@ -201,6 +201,8 @@ export class ReaddirpStream extends Readable {
   async _read(batch: number): Promise<void> {
     if (this.reading) return;
     this.reading = true;
+    // A zero highWaterMark still requests an entry (or EOF) on demand.
+    batch = Math.max(1, batch);
 
     try {
       while (!this.destroyed && batch > 0) {
