@@ -124,6 +124,73 @@ describe('readdirp', () => {
       symlinkedFiles.should.eql(originalFiles.sort((a, b) => a.localeCompare(b)));
     });
 
+    it('detects a two-link cycle', async () => {
+      await beforeEach();
+      await mkdir(sysPath.join(currPath, 'a'));
+      await mkdir(sysPath.join(currPath, 'b'));
+      await writeFile(sysPath.join(currPath, 'a', 'fa.txt'), 'a');
+      await writeFile(sysPath.join(currPath, 'b', 'fb.txt'), 'b');
+      await symlink(sysPath.join('..', 'b'), sysPath.join(currPath, 'a', 'tob'));
+      await symlink(sysPath.join('..', 'a'), sysPath.join(currPath, 'b', 'toa'));
+      for (const options of [{}, { lstat: true }, { alwaysStat: true }, { lstat: true, alwaysStat: true }]) {
+        const warnings = [];
+        const stream = readdirp(currPath, options);
+        stream.on('warn', (warning) => warnings.push(warning));
+        const entries = [];
+        for await (const entry of stream) entries.push(entry.path);
+        // One hop into each link, then the cycle is cut: no walk to the kernel's ELOOP limit.
+        entries.sort().should.eql(['a/fa.txt', 'a/tob/fb.txt', 'b/fb.txt', 'b/toa/fa.txt']);
+        warnings.map((warning) => warning.code).should.eql([
+          'READDIRP_RECURSIVE_ERROR',
+          'READDIRP_RECURSIVE_ERROR',
+        ]);
+      }
+      await afterEach();
+    });
+
+    it('follows a link into a sibling directory whose name is a prefix of its own', async () => {
+      await beforeEach();
+      await mkdir(sysPath.join(currPath, 'ab'));
+      await mkdir(sysPath.join(currPath, 'abc'));
+      await writeFile(sysPath.join(currPath, 'ab', 'x.txt'), 'x');
+      await writeFile(sysPath.join(currPath, 'abc', 'y.txt'), 'y');
+      await symlink(sysPath.join('..', 'ab'), sysPath.join(currPath, 'abc', 'toab'));
+      for (const options of [{}, { lstat: true }, { alwaysStat: true }, { lstat: true, alwaysStat: true }]) {
+        const warnings = [];
+        const stream = readdirp(currPath, options);
+        stream.on('warn', (warning) => warnings.push(warning));
+        const entries = [];
+        for await (const entry of stream) entries.push(entry.path);
+        // A legitimate link, not a loop: `ab` must not be read as an ancestor of `abc`.
+        entries.sort().should.eql(['ab/x.txt', 'abc/toab/x.txt', 'abc/y.txt']);
+        warnings.should.eql([]);
+      }
+      await afterEach();
+    });
+
+    it('detects a symlink loop reached through another symlinked directory', async () => {
+      await beforeEach();
+      const target = sysPath.join(currPath, 'sub');
+      await mkdir(target);
+      await writeFile(sysPath.join(target, 'b.txt'), 'b');
+      await symlink(target, sysPath.join(currPath, 'alias'));
+      await symlink(sysPath.join('..', 'sub'), sysPath.join(target, 'back'));
+      for (const alwaysStat of [false, true]) {
+        const warnings = [];
+        const stream = readdirp(currPath, { alwaysStat });
+        stream.on('warn', (warning) => warnings.push(warning));
+        const entries = [];
+        for await (const entry of stream) entries.push(entry.path);
+        // The loop must stop at the link, not recurse until the kernel's ELOOP limit.
+        entries.sort().should.eql(['alias/b.txt', 'sub/b.txt']);
+        warnings.length.should.be.greaterThan(0);
+        warnings.map((warning) => warning.code).should.eql(
+          warnings.map(() => 'READDIRP_RECURSIVE_ERROR')
+        );
+      }
+      await afterEach();
+    });
+
     it('should use lstat instead of stat', async () => {
       await beforeEach();
       const files = ['a.txt', 'b.txt', 'c.txt'];
