@@ -15,7 +15,7 @@ for await (const entry of readdirp('.')) {
 /*! readdirp - MIT License (c) 2012-2019 Thorsten Lorenz, Paul Miller (https://paulmillr.com) */
 import type { BigIntStats, Dirent, Stats } from 'node:fs';
 import { lstat, readdir, realpath, stat } from 'node:fs/promises';
-import { join as pjoin, resolve as presolve, sep as psep } from 'node:path';
+import { dirname as pdirname, join as pjoin, resolve as presolve, sep as psep } from 'node:path';
 import { Readable } from 'node:stream';
 
 // We can't use statSync, lstatSync, because some users may want to
@@ -140,6 +140,9 @@ export class ReaddirpStream extends Readable {
   parent?: DirEntry;
 
   _stat: Function;
+  _lstat: Function;
+  _followSymlinkStats: boolean;
+  _symlinks: WeakSet<EntryInfo>;
   _maxDepth: number;
   _wantsDir: boolean;
   _wantsFile: boolean;
@@ -170,9 +173,16 @@ export class ReaddirpStream extends Readable {
     // Use bigint stats if it's windows and stat() supports options (node 10+).
     if (wantBigintFsStats) {
       this._stat = (path: Path) => statMethod(path, { bigint: true });
+      this._lstat = (path: Path) => lstat(path, { bigint: true });
     } else {
       this._stat = statMethod;
+      this._lstat = lstat;
     }
+    // `stat()` resolves a symlink, so in stats mode a symlinked directory would look like a
+    // plain one and never reach the loop guard. lstat() first tells the two apart at the same
+    // syscall cost for everything that is not a symlink.
+    this._followSymlinkStats = !opts.lstat;
+    this._symlinks = new WeakSet();
 
     this._maxDepth =
       opts.depth != null && Number.isSafeInteger(opts.depth) ? opts.depth : defaultOptions.depth!;
@@ -313,6 +323,29 @@ export class ReaddirpStream extends Readable {
       entry.dirent = dirent as Dirent;
       return entry;
     }
+    if (this._followSymlinkStats) {
+      return this._lstat(fullPath).then(
+        async (stats: Stats | BigIntStats) => {
+          if (!stats.isSymbolicLink()) {
+            entry.stats = stats;
+            return entry;
+          }
+          // Keep `stats` on the link target, as `stat()` did, but remember the entry is a link.
+          try {
+            entry.stats = await this._stat(fullPath);
+          } catch (err) {
+            this._onError(err as Error);
+            return undefined;
+          }
+          this._symlinks.add(entry);
+          return entry;
+        },
+        (err: Error) => {
+          this._onError(err);
+          return undefined;
+        }
+      );
+    }
     return this._stat(fullPath).then(
       (stats: Stats | BigIntStats) => {
         entry.stats = stats;
@@ -342,9 +375,9 @@ export class ReaddirpStream extends Readable {
       return '';
     }
     const stats = entry[this._statsProp]!;
+    if (this._symlinks.has(entry) || stats.isSymbolicLink()) return this._getSymlinkEntryType(entry);
     if (stats.isFile()) return 'file';
     if (stats.isDirectory()) return 'directory';
-    if (stats.isSymbolicLink()) return this._getSymlinkEntryType(entry);
     return '';
   }
 
@@ -357,8 +390,17 @@ export class ReaddirpStream extends Readable {
         return 'file';
       }
       if (entryRealPathStats.isDirectory()) {
-        const len = entryRealPath.length;
-        if (full.startsWith(entryRealPath) && full[len] === psep) {
+        // A symlink that points at one of its own ancestors is a loop. Compare the
+        // resolved parent against the resolved target instead of testing the textual
+        // path: a loop reached through another symlinked directory (`alias -> sub`,
+        // `sub/back -> ../sub`) does not textually start with its target, so the old
+        // check missed it and the walk recursed until the kernel's ELOOP limit.
+        const parentRealPath = await realpath(pdirname(full));
+        if (
+          (full.startsWith(entryRealPath) && full[entryRealPath.length] === psep) ||
+          parentRealPath === entryRealPath ||
+          parentRealPath.startsWith(entryRealPath + psep)
+        ) {
           const recursiveError = new Error(
             `Circular symlink detected: "${full}" points to "${entryRealPath}"`
           );
